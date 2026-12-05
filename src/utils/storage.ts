@@ -76,6 +76,8 @@ export function createInitialSeedBills(): MobileBill[] {
       id: "bill-dec-primary",
       carrier: "Verizon Wireless",
       planName: "Unlimited Plus 5G",
+      profile: "Personal",
+      taxDeductible: false,
       totalAmount: 84.5,
       currency: "USD",
       dueDate: currentDue,
@@ -101,6 +103,8 @@ export function createInitialSeedBills(): MobileBill[] {
       id: "bill-dec-work",
       carrier: "AT&T",
       planName: "DataConnect 25GB eSIM",
+      profile: "Work",
+      taxDeductible: true,
       totalAmount: 36.2,
       currency: "USD",
       dueDate: overdueDue,
@@ -124,6 +128,8 @@ export function createInitialSeedBills(): MobileBill[] {
       id: "bill-m1",
       carrier: "Verizon Wireless",
       planName: "Unlimited Plus 5G",
+      profile: "Personal",
+      taxDeductible: false,
       totalAmount: 84.5,
       currency: "USD",
       dueDate: m1.due,
@@ -150,6 +156,8 @@ export function createInitialSeedBills(): MobileBill[] {
       id: "bill-m2",
       carrier: "Verizon Wireless",
       planName: "Unlimited Plus 5G",
+      profile: "Personal",
+      taxDeductible: false,
       totalAmount: 98.5,
       currency: "USD",
       dueDate: m2.due,
@@ -177,6 +185,8 @@ export function createInitialSeedBills(): MobileBill[] {
       id: "bill-m3",
       carrier: "Verizon Wireless",
       planName: "Unlimited Plus 5G",
+      profile: "Personal",
+      taxDeductible: false,
       totalAmount: 82.9,
       currency: "USD",
       dueDate: m3.due,
@@ -202,6 +212,8 @@ export function createInitialSeedBills(): MobileBill[] {
       id: "bill-m4",
       carrier: "T-Mobile",
       planName: "Go5G Next",
+      profile: "Family",
+      taxDeductible: false,
       totalAmount: 76.0,
       currency: "USD",
       dueDate: m4.due,
@@ -219,13 +231,15 @@ export function createInitialSeedBills(): MobileBill[] {
       ],
       reminderEnabled: false,
       reminderDaysBefore: 3,
-      notes: "Final cycle prior to carrier port-in.",
+      notes: "Family shared line prior to upgrade.",
       createdAt: new Date(now.getTime() - 86400000 * 122).toISOString(),
     },
     {
       id: "bill-m5",
       carrier: "T-Mobile",
       planName: "Go5G Next",
+      profile: "Family",
+      taxDeductible: false,
       totalAmount: 89.4,
       currency: "USD",
       dueDate: m5.due,
@@ -250,6 +264,34 @@ export function createInitialSeedBills(): MobileBill[] {
   ];
 }
 
+function normalizeBill(raw: Partial<MobileBill>): MobileBill {
+  return {
+    id: raw.id || `bill-${Date.now()}`,
+    carrier: raw.carrier || "Mobile Carrier",
+    planName: raw.planName || "Mobile Plan",
+    profile: raw.profile || "Personal",
+    taxDeductible: Boolean(raw.taxDeductible),
+    totalAmount: Number(raw.totalAmount) || 0,
+    currency: raw.currency || "USD",
+    dueDate: raw.dueDate || "",
+    billingCycleStart: raw.billingCycleStart || raw.dueDate || "",
+    billingCycleEnd: raw.billingCycleEnd || raw.dueDate || "",
+    billingPeriodLabel: raw.billingPeriodLabel || "",
+    status: raw.status || "pending",
+    paidAt: raw.paidAt,
+    dataUsedGb: Number(raw.dataUsedGb) || 0,
+    callMinutes: Number(raw.callMinutes) || 0,
+    smsCount: Number(raw.smsCount) || 0,
+    lineItems: Array.isArray(raw.lineItems) ? raw.lineItems : [],
+    reminderEnabled: Boolean(raw.reminderEnabled),
+    reminderDaysBefore: Number(raw.reminderDaysBefore ?? 3),
+    notes: raw.notes || "",
+    scannedSourceName: raw.scannedSourceName,
+    spikeAnalysis: raw.spikeAnalysis,
+    createdAt: raw.createdAt || new Date().toISOString(),
+  };
+}
+
 export function loadBills(): MobileBill[] {
   const raw = safeGet(BILLS_STORAGE_KEY);
   if (!raw) {
@@ -260,7 +302,7 @@ export function loadBills(): MobileBill[] {
   try {
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      return parsed;
+      return parsed.map((b) => normalizeBill(b as Partial<MobileBill>));
     }
   } catch {
     // Fall back to seed if corrupted

@@ -12,18 +12,23 @@ import { BillStatus, CurrencyCode, MobileBill } from "../types/bill";
 import {
   computeEffectiveStatus,
   convertCurrency,
-  exportBillsToCsv,
   formatBillingCycleRange,
   formatCurrency,
   formatShortDate,
+  resolveBillSpike,
 } from "../utils/formatters";
-import { CarrierEmblem, StatusIndicator } from "./StatusIndicator";
+import {
+  CarrierEmblem,
+  SpikeWarningBadge,
+  StatusIndicator,
+} from "./StatusIndicator";
 
 interface BillsListViewProps {
   bills: MobileBill[];
   currency: CurrencyCode;
   onSelectBill: (bill: MobileBill) => void;
   onResetSampleData: () => void;
+  onOpenExportCenter: () => void;
 }
 
 type StatusFilter = "all" | BillStatus;
@@ -34,9 +39,12 @@ export function BillsListView({
   currency,
   onSelectBill,
   onResetSampleData,
+  onOpenExportCenter,
 }: BillsListViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [profileFilter, setProfileFilter] = useState<string>("all");
+  const [taxOnly, setTaxOnly] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>("date-desc");
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -49,16 +57,32 @@ export function BillsListView({
     return result;
   }, [bills]);
 
+  const availableProfiles = useMemo(() => {
+    const set = new Set<string>(["Personal", "Work", "Family"]);
+    for (const b of bills) {
+      if (b.profile) set.add(b.profile);
+    }
+    return Array.from(set);
+  }, [bills]);
+
   const filteredBills = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return bills
       .filter((bill) => {
         const eff = computeEffectiveStatus(bill);
         if (statusFilter !== "all" && eff !== statusFilter) return false;
+        if (
+          profileFilter !== "all" &&
+          (bill.profile || "Personal") !== profileFilter
+        ) {
+          return false;
+        }
+        if (taxOnly && !bill.taxDeductible) return false;
         if (!q) return true;
         return (
           bill.carrier.toLowerCase().includes(q) ||
           bill.planName.toLowerCase().includes(q) ||
+          (bill.profile || "").toLowerCase().includes(q) ||
           bill.billingPeriodLabel.toLowerCase().includes(q) ||
           bill.notes.toLowerCase().includes(q)
         );
@@ -73,7 +97,7 @@ export function BillsListView({
           a.billingCycleEnd || a.dueDate
         );
       });
-  }, [bills, searchQuery, statusFilter, sortMode, currency]);
+  }, [bills, searchQuery, statusFilter, profileFilter, taxOnly, sortMode, currency]);
 
   const filteredTotal = useMemo(
     () =>
@@ -115,12 +139,12 @@ export function BillsListView({
 
           <button
             type="button"
-            onClick={() => exportBillsToCsv(filteredBills, currency)}
-            disabled={filteredBills.length === 0}
+            onClick={onOpenExportCenter}
+            disabled={bills.length === 0}
             className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Export CSV</span>
+            <span>Export Center</span>
           </button>
         </div>
       </div>
@@ -136,7 +160,7 @@ export function BillsListView({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search carrier, plan, billing period, or notes..."
+            placeholder="Search carrier, plan, profile, billing period, or notes..."
             aria-label="Search mobile bills"
             className="w-full min-h-[46px] pl-10 pr-10 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
           />
@@ -152,37 +176,68 @@ export function BillsListView({
           )}
         </div>
 
-        <div
-          className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
-          role="tablist"
-          aria-label="Filter bills by payment status"
-        >
-          {(
-            [
-              { id: "all", label: "All", count: counts.all },
-              { id: "pending", label: "Pending", count: counts.pending },
-              { id: "overdue", label: "Overdue", count: counts.overdue },
-              { id: "paid", label: "Paid", count: counts.paid },
-            ] as const
-          ).map((tab) => {
-            const active = statusFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setStatusFilter(tab.id)}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
-                  active
-                    ? "bg-blue-600 dark:bg-blue-500 text-white shadow-xs"
-                    : "bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
-                }`}
-              >
-                {tab.label} ({tab.count})
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div
+            className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+            role="tablist"
+            aria-label="Filter bills by payment status"
+          >
+            {(
+              [
+                { id: "all", label: "All", count: counts.all },
+                { id: "pending", label: "Pending", count: counts.pending },
+                { id: "overdue", label: "Overdue", count: counts.overdue },
+                { id: "paid", label: "Paid", count: counts.paid },
+              ] as const
+            ).map((tab) => {
+              const active = statusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                    active
+                      ? "bg-blue-600 dark:bg-blue-500 text-white shadow-xs"
+                      : "bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <select
+              value={profileFilter}
+              onChange={(e) => setProfileFilter(e.target.value)}
+              aria-label="Filter by line profile"
+              className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="all">All Profiles</option>
+              {availableProfiles.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setTaxOnly((prev) => !prev)}
+              aria-pressed={taxOnly}
+              className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                taxOnly
+                  ? "bg-emerald-600 text-white"
+                  : "bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
+              }`}
+            >
+              Tax Deductible
+            </button>
+          </div>
         </div>
       </div>
 
@@ -196,13 +251,14 @@ export function BillsListView({
               bill.currency,
               currency
             );
+            const spike = resolveBillSpike(bill, bills);
 
             return (
               <button
                 key={bill.id}
                 type="button"
                 onClick={() => onSelectBill(bill)}
-                className="w-full min-h-[84px] px-4 py-4 md:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600"
+                className="w-full min-h-[88px] px-4 py-4 md:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600"
               >
                 <div className="flex items-start sm:items-center gap-3.5 min-w-0">
                   <CarrierEmblem carrier={bill.carrier} />
@@ -223,6 +279,18 @@ export function BillsListView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        {bill.profile || "Personal"}
+                      </span>
+                      {bill.taxDeductible && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                            Tax Deductible
+                          </span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
                       <span>
                         {formatBillingCycleRange(
                           bill.billingCycleStart,
@@ -234,11 +302,34 @@ export function BillsListView({
                         {bill.dataUsedGb} GB · {bill.callMinutes} min · {bill.smsCount} SMS
                       </span>
                     </div>
+
+                    {spike?.isSpike && spike.culpritLabel && (
+                      <p className="text-xs font-medium text-orange-800 dark:text-orange-300">
+                        Spike driver: {spike.culpritLabel} (+
+                        {formatCurrency(
+                          convertCurrency(
+                            spike.culpritDelta,
+                            bill.currency,
+                            currency
+                          ),
+                          currency
+                        )}
+                        )
+                      </p>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between sm:justify-end gap-3 md:gap-4 pl-13 sm:pl-0 shrink-0">
-                  <StatusIndicator status={effStatus} compact />
+                <div className="flex items-center justify-between sm:justify-end gap-2.5 md:gap-4 pl-13 sm:pl-0 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {spike?.isSpike && (
+                      <SpikeWarningBadge
+                        percentIncrease={spike.percentIncrease}
+                        compact
+                      />
+                    )}
+                    <StatusIndicator status={effStatus} compact />
+                  </div>
 
                   <div className="text-right">
                     <p className="font-mono text-base font-bold text-slate-900 dark:text-slate-100 tabular-nums">
@@ -264,13 +355,15 @@ export function BillsListView({
             No matching bills found
           </p>
           <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            Try clearing your search query or switching the status filter back to All.
+            Try clearing your search query or adjusting the status, profile, and tax filters.
           </p>
           <button
             type="button"
             onClick={() => {
               setSearchQuery("");
               setStatusFilter("all");
+              setProfileFilter("all");
+              setTaxOnly(false);
             }}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
           >

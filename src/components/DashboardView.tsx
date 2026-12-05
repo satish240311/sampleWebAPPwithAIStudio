@@ -4,7 +4,9 @@ import {
   CalendarClock,
   Check,
   ChevronRight,
+  Download,
   Plus,
+  Sparkles,
   Wifi,
 } from "lucide-react";
 import { AppTab, CurrencyCode, MobileBill } from "../types/bill";
@@ -16,9 +18,14 @@ import {
   formatShortDate,
   getDueCountdown,
   getSixMonthSpendData,
+  resolveBillSpike,
 } from "../utils/formatters";
 import { SixMonthChart } from "./SixMonthChart";
-import { CarrierEmblem, StatusIndicator } from "./StatusIndicator";
+import {
+  CarrierEmblem,
+  SpikeWarningBadge,
+  StatusIndicator,
+} from "./StatusIndicator";
 
 interface DashboardViewProps {
   bills: MobileBill[];
@@ -26,6 +33,8 @@ interface DashboardViewProps {
   onSelectBill: (bill: MobileBill) => void;
   onTogglePaid: (billId: string) => void;
   onNavigate: (tab: AppTab) => void;
+  onOpenAskAi: () => void;
+  onOpenExportCenter: () => void;
 }
 
 export function DashboardView({
@@ -34,6 +43,8 @@ export function DashboardView({
   onSelectBill,
   onTogglePaid,
   onNavigate,
+  onOpenAskAi,
+  onOpenExportCenter,
 }: DashboardViewProps) {
   const sortedBills = [...bills].sort((a, b) =>
     (b.billingCycleEnd || b.dueDate).localeCompare(a.billingCycleEnd || a.dueDate)
@@ -94,6 +105,9 @@ export function DashboardView({
   const featuredConvertedAmount = featuredBill
     ? convertCurrency(featuredBill.totalAmount, featuredBill.currency, currency)
     : 0;
+  const featuredSpike = featuredBill
+    ? resolveBillSpike(featuredBill, bills)
+    : null;
 
   return (
     <div className="space-y-6">
@@ -108,17 +122,37 @@ export function DashboardView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate("add")}
-          className="md:hidden inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition-colors"
-        >
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Scan Bill</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenExportCenter}
+            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Export Center</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAskAi}
+            className="hidden sm:inline-flex md:hidden items-center gap-1.5 min-h-[42px] px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-xs font-semibold whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Ask AI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate("add")}
+            className="md:hidden inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Scan Bill</span>
+          </button>
+        </div>
       </div>
 
-      {/* Overdue Attention Banner (if an overdue bill exists alongside a pending one) */}
+      {/* Overdue Attention Banner */}
       {overdueBill && (
         <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/80 dark:border-rose-900/60 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -128,6 +162,8 @@ export function DashboardView({
             />
             <div className="text-sm text-rose-900 dark:text-rose-200 truncate">
               <span className="font-semibold">{overdueBill.carrier}</span>
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              <span>{overdueBill.profile || "Personal"}</span>
               <span className="mx-1.5" aria-hidden="true">·</span>
               <span className="tabular-nums font-mono font-medium">
                 {formatCurrency(
@@ -173,24 +209,33 @@ export function DashboardView({
                   <div className="flex items-center gap-3 min-w-0">
                     <CarrierEmblem carrier={featuredBill.carrier} size="lg" />
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                        {currentMonthBills.length > 1
-                          ? `${featuredBill.billingPeriodLabel} · ${currentMonthBills.length} active bills`
-                          : `${featuredBill.billingPeriodLabel} Cycle`}
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                        {featuredBill.profile || "Personal"}
+                        {featuredBill.taxDeductible ? " · Tax Deductible" : ""}
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        {featuredBill.billingPeriodLabel}
                       </p>
                       <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
                         {featuredBill.carrier}
                       </h2>
                     </div>
                   </div>
-                  <StatusIndicator status={featuredStatus} />
+                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                    <StatusIndicator status={featuredStatus} />
+                    {featuredSpike?.isSpike && (
+                      <SpikeWarningBadge
+                        percentIncrease={featuredSpike.percentIncrease}
+                        compact
+                      />
+                    )}
+                  </div>
                 </div>
 
                 {/* Big Amount Readout */}
                 <div className="mt-6">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {currentMonthBills.length > 1
-                      ? "Featured bill due"
+                      ? `Featured bill due (${currentMonthBills.length} active this month)`
                       : "Current month bill"}
                   </p>
                   <div className="mt-1 flex items-baseline gap-3">
@@ -204,6 +249,21 @@ export function DashboardView({
                     )}
                   </div>
                 </div>
+
+                {featuredSpike?.isSpike && featuredSpike.culpritLabel && (
+                  <p className="mt-3 text-xs font-medium text-orange-800 dark:text-orange-300">
+                    Jump driver: {featuredSpike.culpritLabel} (+
+                    {formatCurrency(
+                      convertCurrency(
+                        featuredSpike.culpritDelta,
+                        featuredBill.currency,
+                        currency
+                      ),
+                      currency
+                    )}
+                    )
+                  </p>
+                )}
 
                 {/* Countdown & Cycle Info */}
                 <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80 space-y-2 text-sm">
@@ -227,7 +287,7 @@ export function DashboardView({
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">
-                      Plan & period
+                      Plan & due date
                     </span>
                     <span className="text-slate-800 dark:text-slate-200 font-medium truncate">
                       {featuredBill.planName} · {formatShortDate(featuredBill.dueDate)}
@@ -385,6 +445,7 @@ export function DashboardView({
           {sortedBills.slice(0, 5).map((bill) => {
             const effStatus = computeEffectiveStatus(bill);
             const countdown = getDueCountdown(bill);
+            const spike = resolveBillSpike(bill, bills);
             const converted = convertCurrency(
               bill.totalAmount,
               bill.currency,
@@ -401,10 +462,16 @@ export function DashboardView({
                 <div className="flex items-center gap-3.5 min-w-0">
                   <CarrierEmblem carrier={bill.carrier} />
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-semibold text-sm md:text-base text-slate-900 dark:text-slate-100 truncate">
                         {bill.carrier}
                       </span>
+                      {spike?.isSpike && (
+                        <SpikeWarningBadge
+                          percentIncrease={spike.percentIncrease}
+                          compact
+                        />
+                      )}
                       {bill.reminderEnabled && effStatus !== "paid" && (
                         <Bell
                           className="w-3.5 h-3.5 text-amber-500 shrink-0"
@@ -413,7 +480,12 @@ export function DashboardView({
                       )}
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {bill.planName} · {formatBillingCycleRange(bill.billingCycleStart, bill.billingCycleEnd)}
+                      {bill.planName} · {bill.profile || "Personal"}
+                      {bill.taxDeductible ? " · Tax Deductible" : ""} ·{" "}
+                      {formatBillingCycleRange(
+                        bill.billingCycleStart,
+                        bill.billingCycleEnd
+                      )}
                     </p>
                   </div>
                 </div>

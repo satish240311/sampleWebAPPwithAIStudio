@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Bell,
@@ -9,20 +9,29 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  TrendingUp,
   Upload,
 } from "lucide-react";
 import {
   BillLineItem,
+  BillProfile,
   BillStatus,
   ChargeCategory,
   CurrencyCode,
   MobileBill,
   ScannedBillDraft,
+  SpikeAnalysis,
 } from "../types/bill";
-import { getTodayIsoDate } from "../utils/formatters";
+import {
+  computeLocalSpikeAnalysis,
+  formatCurrency,
+  getPreviousCarrierBills,
+  getTodayIsoDate,
+} from "../utils/formatters";
 
 interface AddScanBillViewProps {
   defaultCurrency: CurrencyCode;
+  existingBills: MobileBill[];
   editingBill: MobileBill | null;
   onSaveBill: (bill: MobileBill) => void;
   onCancel: () => void;
@@ -36,6 +45,8 @@ const POPULAR_CARRIERS = [
   "Vodafone",
   "Google Fi",
 ];
+
+const PROFILE_PRESETS: BillProfile[] = ["Personal", "Work", "Family"];
 
 const CATEGORIES: Array<{ value: ChargeCategory; label: string }> = [
   { value: "plan", label: "Base Plan" },
@@ -68,7 +79,11 @@ function defaultCycleDates(): {
   const now = new Date();
   const first = new Date(now.getFullYear(), now.getMonth(), 1);
   const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-  const due = new Date(now.getFullYear(), now.getMonth(), Math.min(28, now.getDate() + 10));
+  const due = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    Math.min(28, now.getDate() + 10)
+  );
   const fmt = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
       d.getDate()
@@ -87,6 +102,7 @@ function defaultCycleDates(): {
 
 export function AddScanBillView({
   defaultCurrency,
+  existingBills,
   editingBill,
   onSaveBill,
   onCancel,
@@ -94,7 +110,15 @@ export function AddScanBillView({
   const defaults = defaultCycleDates();
 
   const [carrier, setCarrier] = useState(editingBill?.carrier ?? "");
-  const [planName, setPlanName] = useState(editingBill?.planName ?? "Unlimited 5G");
+  const [planName, setPlanName] = useState(
+    editingBill?.planName ?? "Unlimited 5G"
+  );
+  const [profile, setProfile] = useState<string>(
+    editingBill?.profile ?? "Personal"
+  );
+  const [taxDeductible, setTaxDeductible] = useState<boolean>(
+    editingBill?.taxDeductible ?? false
+  );
   const [totalAmount, setTotalAmount] = useState(
     editingBill ? String(editingBill.totalAmount) : ""
   );
@@ -151,8 +175,80 @@ export function AddScanBillView({
   const [previewType, setPreviewType] = useState<"image" | "pdf" | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [aiSpikeAnalysis, setAiSpikeAnalysis] = useState<SpikeAnalysis | null>(
+    editingBill?.spikeAnalysis ?? null
+  );
+  const [isAnalyzingSpike, setIsAnalyzingSpike] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+
+  const candidateForComparison = useMemo(
+    () => ({
+      id: editingBill?.id ?? "__draft__",
+      carrier: carrier.trim(),
+      profile: profile || "Personal",
+      totalAmount: Number(totalAmount) || 0,
+      currency,
+      billingCycleEnd: billingCycleEnd || dueDate,
+      dueDate,
+      lineItems,
+    }),
+    [
+      editingBill?.id,
+      carrier,
+      profile,
+      totalAmount,
+      currency,
+      billingCycleEnd,
+      dueDate,
+      lineItems,
+    ]
+  );
+
+  const localSpikeAnalysis = useMemo(
+    () => computeLocalSpikeAnalysis(candidateForComparison, existingBills),
+    [candidateForComparison, existingBills]
+  );
+
+  const activeSpike =
+    aiSpikeAnalysis?.isSpike && localSpikeAnalysis?.isSpike
+      ? aiSpikeAnalysis
+      : localSpikeAnalysis;
+
+  // Clear stale AI spike explanation when user changes numbers significantly
+  useEffect(() => {
+    if (!localSpikeAnalysis?.isSpike) {
+      setAiSpikeAnalysis(null);
+    }
+  }, [localSpikeAnalysis?.isSpike]);
+
+  async function runAiSpikeAudit(overrideCandidate?: typeof candidateForComparison) {
+    const target = overrideCandidate ?? candidateForComparison;
+    const prevBills = getPreviousCarrierBills(target, existingBills);
+    if (prevBills.length === 0 || target.totalAmount <= 0) return;
+
+    setIsAnalyzingSpike(true);
+    try {
+      const res = await fetch("/api/analyze-spike", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bill: target,
+          previousBills: prevBills,
+        }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.analysis) {
+        setAiSpikeAnalysis(data.analysis as SpikeAnalysis);
+      }
+    } catch {
+      // Deterministic local spike analysis stays active
+    } finally {
+      setIsAnalyzingSpike(false);
+    }
+  }
 
   async function processScannedFile(file: File) {
     setScanError(null);
@@ -160,7 +256,9 @@ export function AddScanBillView({
     setFormError(null);
 
     if (file.size > 12 * 1024 * 1024) {
-      setScanError("File exceeds 12 MB limit. Please choose a smaller PDF or image.");
+      setScanError(
+        "File exceeds 12 MB limit. Please choose a smaller PDF or image."
+      );
       return;
     }
 
@@ -171,7 +269,9 @@ export function AddScanBillView({
       setPreviewType("image");
       setPreviewUrl(URL.createObjectURL(file));
     } else {
-      setScanError("Unsupported file format. Please upload a PDF or image (PNG, JPG, WEBP).");
+      setScanError(
+        "Unsupported file format. Please upload a PDF or image (PNG, JPG, WEBP)."
+      );
       return;
     }
 
@@ -190,22 +290,52 @@ export function AddScanBillView({
 
       const payload = await res.json();
       if (!res.ok) {
-        throw new Error(payload.error || "Unable to extract details from this bill.");
+        throw new Error(
+          payload.error || "Unable to extract details from this bill."
+        );
       }
 
       const draft = payload.extracted as ScannedBillDraft;
-      if (draft.carrier) setCarrier(draft.carrier);
-      if (draft.planName) setPlanName(draft.planName);
-      if (typeof draft.totalAmount === "number" && draft.totalAmount > 0) {
-        setTotalAmount(draft.totalAmount.toFixed(2));
-      }
-      if (
+      const nextCarrier = draft.carrier || carrier;
+      const nextProfile = draft.profile || profile;
+      const nextCurrency =
         draft.currency === "USD" ||
         draft.currency === "EUR" ||
         draft.currency === "GBP"
-      ) {
-        setCurrency(draft.currency);
+          ? draft.currency
+          : currency;
+      const nextTotal =
+        typeof draft.totalAmount === "number" && draft.totalAmount > 0
+          ? draft.totalAmount
+          : Number(totalAmount) || 0;
+      const nextDueDate = draft.dueDate || dueDate;
+      const nextCycleEnd = draft.billingCycleEnd || billingCycleEnd;
+      const nextItems: BillLineItem[] =
+        Array.isArray(draft.lineItems) && draft.lineItems.length > 0
+          ? draft.lineItems.map((item, idx) => ({
+              id: `scan-li-${Date.now()}-${idx}`,
+              label: item.label || "Charge",
+              category: (
+                ["plan", "data", "voice", "taxes", "addons", "discount"].includes(
+                  item.category
+                )
+                  ? item.category
+                  : "plan"
+              ) as ChargeCategory,
+              amount: Number(item.amount) || 0,
+            }))
+          : lineItems;
+
+      if (draft.carrier) setCarrier(draft.carrier);
+      if (draft.planName) setPlanName(draft.planName);
+      if (draft.profile) setProfile(draft.profile);
+      if (typeof draft.taxDeductible === "boolean") {
+        setTaxDeductible(draft.taxDeductible);
       }
+      if (typeof draft.totalAmount === "number" && draft.totalAmount > 0) {
+        setTotalAmount(draft.totalAmount.toFixed(2));
+      }
+      if (nextCurrency) setCurrency(nextCurrency);
       if (draft.dueDate) setDueDate(draft.dueDate);
       if (draft.billingCycleStart) setBillingCycleStart(draft.billingCycleStart);
       if (draft.billingCycleEnd) setBillingCycleEnd(draft.billingCycleEnd);
@@ -220,26 +350,29 @@ export function AddScanBillView({
         setSmsCount(String(draft.smsCount));
       }
       if (Array.isArray(draft.lineItems) && draft.lineItems.length > 0) {
-        setLineItems(
-          draft.lineItems.map((item, idx) => ({
-            id: `scan-li-${Date.now()}-${idx}`,
-            label: item.label || "Charge",
-            category: (
-              ["plan", "data", "voice", "taxes", "addons", "discount"].includes(
-                item.category
-              )
-                ? item.category
-                : "plan"
-            ) as ChargeCategory,
-            amount: Number(item.amount) || 0,
-          }))
-        );
+        setLineItems(nextItems);
       }
       if (draft.notes) setNotes(draft.notes);
       setScannedSourceName(file.name);
       setScanSuccess(
         `Extracted billing fields from "${file.name}". Review and save below.`
       );
+
+      // Immediately run AI spike comparison against prior 3 months if applicable
+      const nextCandidate = {
+        id: editingBill?.id ?? "__draft__",
+        carrier: nextCarrier.trim(),
+        profile: nextProfile,
+        totalAmount: nextTotal,
+        currency: nextCurrency,
+        billingCycleEnd: nextCycleEnd || nextDueDate,
+        dueDate: nextDueDate,
+        lineItems: nextItems,
+      };
+      const localCheck = computeLocalSpikeAnalysis(nextCandidate, existingBills);
+      if (localCheck?.isSpike) {
+        void runAiSpikeAudit(nextCandidate);
+      }
     } catch (err: unknown) {
       setScanError(
         err instanceof Error ? err.message : "Failed to scan bill document."
@@ -283,7 +416,10 @@ export function AddScanBillView({
   }
 
   function syncTotalFromLineItems() {
-    const sum = lineItems.reduce((acc, item) => acc + (Number(item.amount) || 0), 0);
+    const sum = lineItems.reduce(
+      (acc, item) => acc + (Number(item.amount) || 0),
+      0
+    );
     setTotalAmount(Math.max(0, sum).toFixed(2));
   }
 
@@ -327,6 +463,8 @@ export function AddScanBillView({
       id: editingBill?.id ?? `bill-${Date.now()}`,
       carrier: trimmedCarrier,
       planName: planName.trim() || "Mobile Plan",
+      profile: profile.trim() || "Personal",
+      taxDeductible,
       totalAmount: Number(numericAmount.toFixed(2)),
       currency,
       dueDate,
@@ -351,6 +489,7 @@ export function AddScanBillView({
       reminderDaysBefore,
       notes: notes.trim(),
       scannedSourceName: scannedSourceName || undefined,
+      spikeAnalysis: activeSpike?.isSpike ? activeSpike : undefined,
       createdAt: editingBill?.createdAt ?? new Date().toISOString(),
     };
 
@@ -391,7 +530,7 @@ export function AddScanBillView({
                 AI Bill Scanner
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Automatically extracts carrier, total due, due date, usage, and itemized charges from PDF or photo bills.
+                Automatically extracts carrier, profile, total due, due date, usage, and itemized charges from PDF or photo bills.
               </p>
             </div>
           </div>
@@ -439,7 +578,6 @@ export function AddScanBillView({
           </button>
         </div>
 
-        {/* File Preview & Scan Feedback */}
         {previewType === "image" && previewUrl && (
           <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
             <img
@@ -490,6 +628,49 @@ export function AddScanBillView({
         )}
       </section>
 
+      {/* Live Anomaly & Spike Warning Banner (>15% vs previous 3 months) */}
+      {activeSpike?.isSpike && (
+        <section
+          role="alert"
+          className="rounded-3xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/70 p-4 md:p-5 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <TrendingUp
+                className="w-5 h-5 text-orange-700 dark:text-orange-400 shrink-0"
+                aria-hidden="true"
+              />
+              <h3 className="font-display text-sm md:text-base font-bold text-orange-950 dark:text-orange-100">
+                +{activeSpike.percentIncrease.toFixed(1)}% Spend Spike Detected
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => void runAiSpikeAudit()}
+              disabled={isAnalyzingSpike}
+              className="min-h-[34px] px-3 py-1 rounded-xl bg-orange-100 hover:bg-orange-200 dark:bg-orange-900/60 dark:hover:bg-orange-900 text-orange-900 dark:text-orange-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              {isAnalyzingSpike ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>{isAnalyzingSpike ? "Auditing..." : "Audit with AI"}</span>
+            </button>
+          </div>
+          <p className="text-xs md:text-sm text-orange-900 dark:text-orange-200 leading-relaxed">
+            {activeSpike.explanation}
+          </p>
+          <p className="text-xs text-orange-800 dark:text-orange-300 tabular-nums">
+            Prior {activeSpike.previousBillCount}-month {carrier} avg:{" "}
+            {formatCurrency(activeSpike.baselineAverage, currency)}
+            {activeSpike.culpritLabel
+              ? ` · Primary driver: ${activeSpike.culpritLabel}`
+              : ""}
+          </p>
+        </section>
+      )}
+
       {/* Manual Entry / Review Form */}
       <form
         onSubmit={handleSubmit}
@@ -525,6 +706,66 @@ export function AddScanBillView({
             placeholder="e.g. Verizon Wireless, T-Mobile, Orange..."
             className="w-full min-h-[46px] px-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
           />
+        </div>
+
+        {/* Multi-Line Profile & Tax Deductible Tagging */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Line Profile
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {PROFILE_PRESETS.map((p) => {
+                const selected = profile === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => {
+                      setProfile(p);
+                      if (p === "Work") setTaxDeductible(true);
+                    }}
+                    className={`min-h-[42px] rounded-xl text-xs font-semibold transition-colors ${
+                      selected
+                        ? "bg-blue-600 text-white"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    {p}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
+            <div>
+              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Tax Deductible
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Tag for business expense reports
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={taxDeductible}
+              aria-label="Toggle tax deductible tag"
+              onClick={() => setTaxDeductible((prev) => !prev)}
+              className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+                taxDeductible
+                  ? "bg-emerald-600 dark:bg-emerald-500"
+                  : "bg-slate-300 dark:bg-slate-700"
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                  taxDeductible ? "translate-x-6" : "translate-x-1"
+                }`}
+              />
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -755,58 +996,70 @@ export function AddScanBillView({
           </div>
 
           <div className="space-y-2">
-            {lineItems.map((item) => (
-              <div
-                key={item.id}
-                className="grid grid-cols-12 gap-2 items-center"
-              >
-                <input
-                  type="text"
-                  value={item.label}
-                  onChange={(e) =>
-                    updateLineItem(item.id, { label: e.target.value })
-                  }
-                  placeholder="Charge description"
-                  className="col-span-5 sm:col-span-6 min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-                <select
-                  value={item.category}
-                  onChange={(e) =>
-                    updateLineItem(item.id, {
-                      category: e.target.value as ChargeCategory,
-                    })
-                  }
-                  aria-label="Charge category"
-                  className="col-span-3 min-h-[42px] px-2 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            {lineItems.map((item) => {
+              const isCulprit =
+                Boolean(activeSpike?.isSpike) &&
+                Boolean(activeSpike?.culpritLabel) &&
+                item.label.trim().toLowerCase() ===
+                  activeSpike!.culpritLabel.trim().toLowerCase();
+
+              return (
+                <div
+                  key={item.id}
+                  className={`grid grid-cols-12 gap-2 items-center rounded-xl transition-colors ${
+                    isCulprit
+                      ? "p-1.5 bg-orange-50/90 dark:bg-orange-950/30 ring-1 ring-orange-300 dark:ring-orange-800"
+                      : ""
+                  }`}
                 >
-                  {CATEGORIES.map((c) => (
-                    <option key={c.value} value={c.value}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={item.amount}
-                  onChange={(e) =>
-                    updateLineItem(item.id, {
-                      amount: Number(e.target.value) || 0,
-                    })
-                  }
-                  aria-label="Charge amount"
-                  className="col-span-3 sm:col-span-2 min-h-[42px] px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 font-mono text-xs sm:text-sm text-right text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-                <button
-                  type="button"
-                  onClick={() => removeLineItem(item.id)}
-                  aria-label="Remove charge row"
-                  className="col-span-1 min-h-[42px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
-                >
-                  <Trash2 className="w-4 h-4" aria-hidden="true" />
-                </button>
-              </div>
-            ))}
+                  <input
+                    type="text"
+                    value={item.label}
+                    onChange={(e) =>
+                      updateLineItem(item.id, { label: e.target.value })
+                    }
+                    placeholder="Charge description"
+                    className="col-span-5 sm:col-span-6 min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  <select
+                    value={item.category}
+                    onChange={(e) =>
+                      updateLineItem(item.id, {
+                        category: e.target.value as ChargeCategory,
+                      })
+                    }
+                    aria-label="Charge category"
+                    className="col-span-3 min-h-[42px] px-2 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={item.amount}
+                    onChange={(e) =>
+                      updateLineItem(item.id, {
+                        amount: Number(e.target.value) || 0,
+                      })
+                    }
+                    aria-label="Charge amount"
+                    className="col-span-3 sm:col-span-2 min-h-[42px] px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 font-mono text-xs sm:text-sm text-right text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeLineItem(item.id)}
+                    aria-label="Remove charge row"
+                    className="col-span-1 min-h-[42px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
 

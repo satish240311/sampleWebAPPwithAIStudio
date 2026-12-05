@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Clock } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, TrendingUp } from "lucide-react";
 import { BillStatus } from "../types/bill";
 
 interface StatusIndicatorProps {
@@ -41,6 +41,26 @@ export function StatusIndicator({ status, compact = false }: StatusIndicatorProp
     >
       <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
       <span>Pending</span>
+    </span>
+  );
+}
+
+export function SpikeWarningBadge({
+  percentIncrease,
+  compact = false,
+}: {
+  percentIncrease: number;
+  compact?: boolean;
+}) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-lg font-semibold whitespace-nowrap shrink-0 tabular-nums bg-orange-50 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300 ${
+        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs"
+      }`}
+      title={`Bill jumped +${percentIncrease.toFixed(1)}% vs previous 3-month average`}
+    >
+      <TrendingUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      <span>+{percentIncrease.toFixed(0)}% Spike</span>
     </span>
   );
 }

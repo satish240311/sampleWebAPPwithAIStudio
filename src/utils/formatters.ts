@@ -1,4 +1,9 @@
-import { BillStatus, CurrencyCode, MobileBill } from "../types/bill";
+import {
+  BillStatus,
+  CurrencyCode,
+  MobileBill,
+  SpikeAnalysis,
+} from "../types/bill";
 
 const CURRENCY_LOCALES: Record<CurrencyCode, string> = {
   USD: "en-US",
@@ -138,6 +143,160 @@ export function getDueCountdown(bill: MobileBill): CountdownInfo {
   return { label: `Due in ${diffDays} days`, daysDiff: diffDays, urgency: "normal" };
 }
 
+export function getPreviousCarrierBills(
+  candidate: Pick<
+    MobileBill,
+    "id" | "carrier" | "profile" | "billingCycleEnd" | "dueDate"
+  >,
+  allBills: MobileBill[]
+): MobileBill[] {
+  const normalizedCarrier = candidate.carrier.trim().toLowerCase();
+  if (!normalizedCarrier) return [];
+  const candidateDate = candidate.billingCycleEnd || candidate.dueDate;
+
+  const sameCarrierPrior = allBills
+    .filter((b) => {
+      if (b.id === candidate.id) return false;
+      if (b.carrier.trim().toLowerCase() !== normalizedCarrier) return false;
+      const bDate = b.billingCycleEnd || b.dueDate;
+      return candidateDate ? bDate < candidateDate : true;
+    })
+    .sort((a, b) =>
+      (b.billingCycleEnd || b.dueDate).localeCompare(
+        a.billingCycleEnd || a.dueDate
+      )
+    );
+
+  const sameProfilePrior = sameCarrierPrior.filter(
+    (b) => (b.profile || "Personal") === (candidate.profile || "Personal")
+  );
+
+  return (sameProfilePrior.length > 0 ? sameProfilePrior : sameCarrierPrior).slice(
+    0,
+    3
+  );
+}
+
+export function computeLocalSpikeAnalysis(
+  candidate: Pick<
+    MobileBill,
+    | "id"
+    | "carrier"
+    | "profile"
+    | "totalAmount"
+    | "currency"
+    | "billingCycleEnd"
+    | "dueDate"
+    | "lineItems"
+  >,
+  allBills: MobileBill[]
+): SpikeAnalysis | null {
+  const previous = getPreviousCarrierBills(candidate, allBills);
+  if (previous.length === 0 || candidate.totalAmount <= 0) return null;
+
+  const baselineTotal = previous.reduce(
+    (sum, b) => sum + convertCurrency(b.totalAmount, b.currency, candidate.currency),
+    0
+  );
+  const baselineAverage = baselineTotal / previous.length;
+  if (baselineAverage <= 0) return null;
+
+  const percentIncrease =
+    ((candidate.totalAmount - baselineAverage) / baselineAverage) * 100;
+
+  if (percentIncrease <= 15) {
+    return {
+      isSpike: false,
+      percentIncrease: Number(percentIncrease.toFixed(1)),
+      baselineAverage: Number(baselineAverage.toFixed(2)),
+      previousBillCount: previous.length,
+      culpritLabel: "",
+      culpritAmount: 0,
+      culpritDelta: 0,
+      explanation: "",
+      source: "local",
+    };
+  }
+
+  let bestLabel = "";
+  let bestAmount = 0;
+  let bestDelta = -Infinity;
+
+  for (const item of candidate.lineItems) {
+    if (item.amount <= 0) continue;
+    const itemLabelNorm = item.label.trim().toLowerCase();
+
+    let matchingSum = 0;
+    for (const prevBill of previous) {
+      const match =
+        prevBill.lineItems.find(
+          (p) => p.label.trim().toLowerCase() === itemLabelNorm
+        ) ??
+        prevBill.lineItems.find(
+          (p) => p.category === item.category && p.amount > 0
+        );
+      if (match) {
+        matchingSum += convertCurrency(
+          match.amount,
+          prevBill.currency,
+          candidate.currency
+        );
+      }
+    }
+
+    const prevAvgForItem = matchingSum / previous.length;
+    const delta = item.amount - prevAvgForItem;
+    if (delta > bestDelta) {
+      bestDelta = delta;
+      bestLabel = item.label;
+      bestAmount = item.amount;
+    }
+  }
+
+  if (!bestLabel && candidate.lineItems.length > 0) {
+    const largest = [...candidate.lineItems].sort((a, b) => b.amount - a.amount)[0];
+    bestLabel = largest.label;
+    bestAmount = largest.amount;
+    bestDelta = largest.amount;
+  }
+
+  const roundedPct = Number(percentIncrease.toFixed(1));
+  const roundedDelta = Number(Math.max(0, bestDelta).toFixed(2));
+  const explanation = bestLabel
+    ? `Total is ${roundedPct}% above your ${previous.length}-month ${candidate.carrier} average (${formatCurrency(
+        baselineAverage,
+        candidate.currency
+      )}), primarily driven by "${bestLabel}" (+${formatCurrency(
+        roundedDelta,
+        candidate.currency
+      )}).`
+    : `Total is ${roundedPct}% above your ${previous.length}-month ${candidate.carrier} average.`;
+
+  return {
+    isSpike: true,
+    percentIncrease: roundedPct,
+    baselineAverage: Number(baselineAverage.toFixed(2)),
+    previousBillCount: previous.length,
+    culpritLabel: bestLabel,
+    culpritAmount: Number(bestAmount.toFixed(2)),
+    culpritDelta: roundedDelta,
+    explanation,
+    source: "local",
+  };
+}
+
+export function resolveBillSpike(
+  bill: MobileBill,
+  allBills: MobileBill[]
+): SpikeAnalysis | null {
+  if (bill.spikeAnalysis?.isSpike && bill.spikeAnalysis.source === "ai") {
+    return bill.spikeAnalysis;
+  }
+  const computed = computeLocalSpikeAnalysis(bill, allBills);
+  if (computed?.isSpike) return computed;
+  return bill.spikeAnalysis?.isSpike ? bill.spikeAnalysis : null;
+}
+
 export interface MonthSpendPoint {
   monthKey: string; // YYYY-MM
   shortLabel: string; // e.g. "Jul"
@@ -208,11 +367,14 @@ export function getSixMonthSpendData(
 
 export function exportBillsToCsv(
   bills: MobileBill[],
-  displayCurrency: CurrencyCode
+  displayCurrency: CurrencyCode,
+  filenamePrefix = "billpulse-export"
 ): void {
   const headers = [
     "Carrier",
     "Plan",
+    "Profile",
+    "Tax Deductible",
     "Billing Period",
     "Cycle Start",
     "Cycle End",
@@ -224,6 +386,8 @@ export function exportBillsToCsv(
     "Data (GB)",
     "Call Minutes",
     "SMS",
+    "Spike Warning",
+    "Itemized Charges",
     "Reminder Enabled",
     "Notes",
   ];
@@ -243,9 +407,18 @@ export function exportBillsToCsv(
       bill.currency,
       displayCurrency
     );
+    const spikeInfo = bill.spikeAnalysis?.isSpike
+      ? `+${bill.spikeAnalysis.percentIncrease}% (${bill.spikeAnalysis.culpritLabel})`
+      : "No";
+    const itemsSummary = bill.lineItems
+      .map((li) => `${li.label}: ${li.amount.toFixed(2)}`)
+      .join(" | ");
+
     return [
       bill.carrier,
       bill.planName,
+      bill.profile || "Personal",
+      bill.taxDeductible ? "Yes" : "No",
       bill.billingPeriodLabel,
       bill.billingCycleStart,
       bill.billingCycleEnd,
@@ -257,6 +430,8 @@ export function exportBillsToCsv(
       bill.dataUsedGb,
       bill.callMinutes,
       bill.smsCount,
+      spikeInfo,
+      itemsSummary,
       bill.reminderEnabled ? "Yes" : "No",
       bill.notes,
     ]
@@ -269,7 +444,7 @@ export function exportBillsToCsv(
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.setAttribute("download", `billpulse-export-${getTodayIsoDate()}.csv`);
+  link.setAttribute("download", `${filenamePrefix}-${getTodayIsoDate()}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

@@ -1,4 +1,4 @@
-import { Moon, Plus, Sun } from "lucide-react";
+import { Moon, Plus, Sparkles, Sun } from "lucide-react";
 import { AppTab, CurrencyCode } from "../types/bill";
 
 interface TopBarProps {
@@ -8,6 +8,7 @@ interface TopBarProps {
   onToggleTheme: () => void;
   currency: CurrencyCode;
   onCurrencyChange: (currency: CurrencyCode) => void;
+  onOpenAskAi: () => void;
 }
 
 const CURRENCIES: CurrencyCode[] = ["USD", "EUR", "GBP"];
@@ -19,10 +20,11 @@ export function TopBar({
   onToggleTheme,
   currency,
   onCurrencyChange,
+  onOpenAskAi,
 }: TopBarProps) {
   return (
     <header className="sticky top-0 z-30 h-14 md:h-16 bg-white/90 dark:bg-[#101622]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90 transition-colors">
-      <div className="max-w-6xl mx-auto h-full px-4 md:px-6 flex items-center justify-between gap-4 md:gap-8">
+      <div className="max-w-6xl mx-auto h-full px-4 md:px-6 flex items-center justify-between gap-3 md:gap-8">
         {/* Zone 1: Brand Wordmark */}
         <button
           type="button"
@@ -85,9 +87,18 @@ export function TopBar({
         </nav>
 
         {/* Zone 3: Utility & Primary Action */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenAskAi}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 dark:hover:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Ask AI</span>
+          </button>
+
           <div
-            className="flex items-center bg-slate-100 dark:bg-slate-800/80 rounded-xl p-0.5"
+            className="hidden sm:flex items-center bg-slate-100 dark:bg-slate-800/80 rounded-xl p-0.5"
             role="group"
             aria-label="Display currency"
           >

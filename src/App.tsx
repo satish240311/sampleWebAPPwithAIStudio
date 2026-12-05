@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { AddScanBillView } from "./components/AddScanBillView";
+import { AskAiDrawer } from "./components/AskAiDrawer";
 import { BillDetailSheet } from "./components/BillDetailSheet";
 import { BillsListView } from "./components/BillsListView";
 import { BottomNav } from "./components/BottomNav";
 import { DashboardView } from "./components/DashboardView";
+import { ExportCenterModal } from "./components/ExportCenterModal";
 import { TopBar } from "./components/TopBar";
 import { AppTab, CurrencyCode, MobileBill } from "./types/bill";
 import { computeEffectiveStatus, getTodayIsoDate } from "./utils/formatters";
@@ -24,6 +26,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>("dashboard");
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
   const [editingBill, setEditingBill] = useState<MobileBill | null>(null);
+  const [askAiOpen, setAskAiOpen] = useState(false);
+  const [exportCenterOpen, setExportCenterOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -114,6 +118,22 @@ export default function App() {
     );
   }
 
+  function handleUpdateMeta(
+    billId: string,
+    patch: { profile?: string; taxDeductible?: boolean }
+  ) {
+    setBills((prev) =>
+      prev.map((bill) =>
+        bill.id === billId
+          ? {
+              ...bill,
+              ...patch,
+            }
+          : bill
+      )
+    );
+  }
+
   function handleSaveBill(savedBill: MobileBill) {
     setBills((prev) => {
       const exists = prev.some((b) => b.id === savedBill.id);
@@ -165,6 +185,7 @@ export default function App() {
         }
         currency={currency}
         onCurrencyChange={setCurrency}
+        onOpenAskAi={() => setAskAiOpen(true)}
       />
 
       <main className="max-w-6xl mx-auto px-4 md:px-6 pt-5 md:pt-8 pb-24 md:pb-12">
@@ -175,6 +196,8 @@ export default function App() {
             onSelectBill={(bill) => setSelectedBillId(bill.id)}
             onTogglePaid={handleTogglePaid}
             onNavigate={handleTabChange}
+            onOpenAskAi={() => setAskAiOpen(true)}
+            onOpenExportCenter={() => setExportCenterOpen(true)}
           />
         )}
 
@@ -184,12 +207,14 @@ export default function App() {
             currency={currency}
             onSelectBill={(bill) => setSelectedBillId(bill.id)}
             onResetSampleData={handleResetSampleData}
+            onOpenExportCenter={() => setExportCenterOpen(true)}
           />
         )}
 
         {activeTab === "add" && (
           <AddScanBillView
             defaultCurrency={currency}
+            existingBills={bills}
             editingBill={editingBill}
             onSaveBill={handleSaveBill}
             onCancel={() => {
@@ -208,12 +233,33 @@ export default function App() {
 
       <BillDetailSheet
         bill={selectedBill}
+        allBills={bills}
         currency={currency}
         onClose={() => setSelectedBillId(null)}
         onTogglePaid={handleTogglePaid}
         onUpdateReminder={handleUpdateReminder}
+        onUpdateMeta={handleUpdateMeta}
         onEdit={handleEditBill}
         onDelete={handleDeleteBill}
+      />
+
+      <AskAiDrawer
+        open={askAiOpen}
+        onClose={() => setAskAiOpen(false)}
+        bills={bills}
+        currency={currency}
+      />
+
+      <ExportCenterModal
+        open={exportCenterOpen}
+        onClose={() => setExportCenterOpen(false)}
+        bills={bills}
+        currency={currency}
+        onExportComplete={(count) =>
+          setToastMessage(
+            `Exported ${count} ${count === 1 ? "bill" : "bills"} to CSV.`
+          )
+        }
       />
 
       {toastMessage && (

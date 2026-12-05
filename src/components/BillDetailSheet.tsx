@@ -8,6 +8,7 @@ import {
   Phone,
   RotateCcw,
   Trash2,
+  TrendingUp,
   Wifi,
   X,
 } from "lucide-react";
@@ -19,11 +20,17 @@ import {
   formatCurrency,
   formatShortDate,
   getDueCountdown,
+  resolveBillSpike,
 } from "../utils/formatters";
-import { CarrierEmblem, StatusIndicator } from "./StatusIndicator";
+import {
+  CarrierEmblem,
+  SpikeWarningBadge,
+  StatusIndicator,
+} from "./StatusIndicator";
 
 interface BillDetailSheetProps {
   bill: MobileBill | null;
+  allBills: MobileBill[];
   currency: CurrencyCode;
   onClose: () => void;
   onTogglePaid: (billId: string) => void;
@@ -31,6 +38,10 @@ interface BillDetailSheetProps {
     billId: string,
     enabled: boolean,
     daysBefore: number
+  ) => void;
+  onUpdateMeta: (
+    billId: string,
+    patch: { profile?: string; taxDeductible?: boolean }
   ) => void;
   onEdit: (bill: MobileBill) => void;
   onDelete: (billId: string) => void;
@@ -47,10 +58,12 @@ const CATEGORY_LABELS: Record<string, string> = {
 
 export function BillDetailSheet({
   bill,
+  allBills,
   currency,
   onClose,
   onTogglePaid,
   onUpdateReminder,
+  onUpdateMeta,
   onEdit,
   onDelete,
 }: BillDetailSheetProps) {
@@ -80,6 +93,7 @@ export function BillDetailSheet({
     bill.currency,
     currency
   );
+  const spike = resolveBillSpike(bill, allBills);
 
   async function handleReminderToggle() {
     const nextEnabled = !bill!.reminderEnabled;
@@ -147,8 +161,17 @@ export function BillDetailSheet({
                   {bill.carrier}
                 </h2>
                 <StatusIndicator status={effStatus} compact />
+                {spike?.isSpike && (
+                  <SpikeWarningBadge
+                    percentIncrease={spike.percentIncrease}
+                    compact
+                  />
+                )}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                {bill.profile || "Personal"}
+                {bill.taxDeductible ? " · Tax Deductible" : ""}
+                <span className="mx-1.5" aria-hidden="true">·</span>
                 {bill.planName} · {formatBillingCycleRange(bill.billingCycleStart, bill.billingCycleEnd)}
               </p>
             </div>
@@ -166,6 +189,21 @@ export function BillDetailSheet({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-5 py-5 md:px-6 space-y-6">
+          {/* Spike Explanation Alert */}
+          {spike?.isSpike && (
+            <div className="p-4 rounded-2xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/70 space-y-1.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-orange-900 dark:text-orange-200">
+                <TrendingUp className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  +{spike.percentIncrease.toFixed(1)}% above {spike.previousBillCount}-month {bill.carrier} average
+                </span>
+              </div>
+              <p className="text-xs text-orange-800 dark:text-orange-300 leading-relaxed">
+                {spike.explanation}
+              </p>
+            </div>
+          )}
+
           {/* Amount & Due Date Summary */}
           <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
             <div>
@@ -200,6 +238,47 @@ export function BillDetailSheet({
                 {countdown.label}
               </p>
             </div>
+          </div>
+
+          {/* Profile & Tax Tagging Quick Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5">
+              {(["Personal", "Work", "Family"] as const).map((p) => {
+                const active = (bill.profile || "Personal") === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => onUpdateMeta(bill.id, { profile: p })}
+                    className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold transition-colors ${
+                      active
+                        ? "bg-blue-600 text-white"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    {p}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateMeta(bill.id, { taxDeductible: !bill.taxDeductible })
+              }
+              aria-pressed={bill.taxDeductible}
+              className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                bill.taxDeductible
+                  ? "bg-emerald-600 text-white"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+              }`}
+            >
+              {bill.taxDeductible && (
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>Tax Deductible</span>
+            </button>
           </div>
 
           {/* Usage Breakdown */}
@@ -245,31 +324,50 @@ export function BillDetailSheet({
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
               Itemized Charges
             </h3>
-            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
               {bill.lineItems.map((item) => {
                 const itemConverted = convertCurrency(
                   item.amount,
                   bill.currency,
                   currency
                 );
+                const isSpikeCulprit =
+                  Boolean(spike?.isSpike) &&
+                  Boolean(spike?.culpritLabel) &&
+                  item.label.trim().toLowerCase() ===
+                    spike!.culpritLabel.trim().toLowerCase();
+
                 return (
                   <div
                     key={item.id}
-                    className="px-4 py-3 flex items-center justify-between gap-3"
+                    className={`px-4 py-3 flex items-center justify-between gap-3 ${
+                      isSpikeCulprit
+                        ? "bg-orange-50/80 dark:bg-orange-950/35"
+                        : ""
+                    }`}
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {item.label}
-                      </p>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.label}
+                        </p>
+                        {isSpikeCulprit && (
+                          <span className="text-[11px] font-semibold text-orange-800 dark:text-orange-300 shrink-0">
+                            Spike Cause
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {CATEGORY_LABELS[item.category] ?? "Charge"}
                       </p>
                     </div>
                     <span
                       className={`font-mono text-sm font-semibold tabular-nums shrink-0 ${
-                        item.amount < 0
-                          ? "text-emerald-700 dark:text-emerald-400"
-                          : "text-slate-900 dark:text-slate-100"
+                        isSpikeCulprit
+                          ? "text-orange-800 dark:text-orange-300"
+                          : item.amount < 0
+                            ? "text-emerald-700 dark:text-emerald-400"
+                            : "text-slate-900 dark:text-slate-100"
                       }`}
                     >
                       {formatCurrency(itemConverted, currency)}

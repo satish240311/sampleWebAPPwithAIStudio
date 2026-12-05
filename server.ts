@@ -79,7 +79,7 @@ app.post("/api/scan-bill", async (req, res) => {
             },
           },
           {
-            text: "Extract all billing details from this mobile phone bill statement. Identify the mobile carrier, plan name, total amount due, currency code (e.g. USD, EUR, GBP), payment due date (YYYY-MM-DD), billing cycle start and end dates (YYYY-MM-DD), billing period month label (e.g. 'Nov 2026'), data usage in GB, voice call minutes, SMS count, itemized charges breakdown, and any relevant billing notes.",
+            text: "Extract all billing details from this mobile phone bill statement. Identify the mobile carrier, plan name, suggested line profile ('Personal', 'Work', or 'Family'), whether it appears business/tax-deductible, total amount due, currency code (e.g. USD, EUR, GBP), payment due date (YYYY-MM-DD), billing cycle start and end dates (YYYY-MM-DD), billing period month label (e.g. 'Nov 2026'), data usage in GB, voice call minutes, SMS count, itemized charges breakdown, and any relevant billing notes.",
           },
         ],
       },
@@ -97,6 +97,14 @@ app.post("/api/scan-bill", async (req, res) => {
             planName: {
               type: Type.STRING,
               description: "Mobile plan or tariff name.",
+            },
+            profile: {
+              type: Type.STRING,
+              description: "One of: Personal, Work, Family",
+            },
+            taxDeductible: {
+              type: Type.BOOLEAN,
+              description: "True if the bill appears to be for a business, corporate, or work account.",
             },
             totalAmount: {
               type: Type.NUMBER,
@@ -177,6 +185,111 @@ app.post("/api/scan-bill", async (req, res) => {
         : message.includes("RESOURCE_EXHAUSTED") || message.includes("429")
           ? 429
           : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post("/api/analyze-spike", async (req, res) => {
+  try {
+    const { bill, previousBills } = req.body as {
+      bill?: Record<string, unknown>;
+      previousBills?: Array<Record<string, unknown>>;
+    };
+
+    if (!bill || !Array.isArray(previousBills) || previousBills.length === 0) {
+      res.status(400).json({
+        error: "Need a target bill and at least one previous bill to compare.",
+      });
+      return;
+    }
+
+    const ai = getAiClient();
+
+    const response = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: JSON.stringify({
+        currentBill: bill,
+        previousThreeMonths: previousBills.slice(0, 3),
+      }),
+      config: {
+        systemInstruction:
+          "You are a mobile telecom billing auditor. Compare currentBill against previousThreeMonths for the same line/carrier. Calculate the 3-month baseline average total, compute the percentage increase, and set isSpike to true strictly when percentIncrease > 15. Identify the exact line item label in currentBill.lineItems that caused the largest cost jump (culpritLabel, culpritAmount, culpritDelta), and write a concise 1-sentence human explanation.",
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            isSpike: { type: Type.BOOLEAN },
+            percentIncrease: { type: Type.NUMBER },
+            baselineAverage: { type: Type.NUMBER },
+            previousBillCount: { type: Type.INTEGER },
+            culpritLabel: { type: Type.STRING },
+            culpritAmount: { type: Type.NUMBER },
+            culpritDelta: { type: Type.NUMBER },
+            explanation: { type: Type.STRING },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? "{}").trim());
+    res.json({
+      analysis: {
+        ...parsed,
+        source: "ai",
+      },
+    });
+  } catch (err: unknown) {
+    console.error("Error analyzing bill spike with Gemini:", err);
+    const message =
+      err instanceof Error ? err.message : "Failed to analyze bill spike.";
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post("/api/ask-ai", async (req, res) => {
+  try {
+    const { question, history, bills, displayCurrency } = req.body as {
+      question?: string;
+      history?: Array<{ role: string; text: string }>;
+      bills?: Array<Record<string, unknown>>;
+      displayCurrency?: string;
+    };
+
+    if (!question || !question.trim()) {
+      res.status(400).json({ error: "Please enter a question." });
+      return;
+    }
+
+    const ai = getAiClient();
+    const safeBills = Array.isArray(bills) ? bills : [];
+    const recentHistory = Array.isArray(history) ? history.slice(-6) : [];
+
+    const promptContext = {
+      displayCurrency: displayCurrency || "USD",
+      storedBillCount: safeBills.length,
+      storedBills: safeBills,
+      conversationHistory: recentHistory,
+      userQuestion: question.trim(),
+    };
+
+    const response = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: JSON.stringify(promptContext),
+      config: {
+        systemInstruction:
+          "You are BillPulse Insights, a sharp personal telecom & expense analyst. Answer the user's question directly using ONLY the storedBills data provided. Cite exact carriers, billing periods, line items (such as roaming, TravelPass, add-ons, taxes, or discounts), profiles (Personal, Work, Family), tax-deductible totals, and averages with accurate arithmetic. Keep answers concise, structured, and easy to scan on mobile (use short paragraphs or clean bullet lines, no code syntax or fluff). If no bills match the question, state that clearly.",
+      },
+    });
+
+    res.json({ answer: (response.text ?? "").trim() });
+  } catch (err: unknown) {
+    console.error("Error in Ask AI insights chat:", err);
+    const message =
+      err instanceof Error ? err.message : "Unable to generate AI insight.";
+    const status =
+      message.includes("RESOURCE_EXHAUSTED") || message.includes("429")
+        ? 429
+        : 500;
     res.status(status).json({ error: message });
   }
 });
