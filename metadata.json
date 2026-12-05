@@ -1,0 +1,6 @@
+{
+  "name": "BillPulse",
+  "description": "Track, organize, scan with AI, and manage mobile phone bills with due-date countdowns, itemized charges, and 6-month spend analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
